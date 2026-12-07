@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken'
 import bcrypt from 'bcrypt'
 import { UserModel } from '../models/UserModel.js'
+import { recordAuditLog } from './auditLogger.js'
 
 export const loginAuthentication = async (req, res) => {
   try {
@@ -32,13 +33,24 @@ export const loginAuthentication = async (req, res) => {
       httpOnly: true,                 
       secure: isProduction, 
       sameSite: isProduction ? 'none' : 'lax', 
-      maxAge:60 * 60 * 1000     
+      maxAge: 24 * 60 * 60 * 1000     
     })
 
     const loggedInUser = user.toObject()
     delete loggedInUser.password
     delete loggedInUser.isActive
 
+    await recordAuditLog({
+      user: user._id,
+      userEmail: user.email,
+      action: 'JWT_LOGIN',
+      status: 'VERIFIED',
+      details: `JWT session issued for ${user.email} (HTTP-only cookie, 24h TTL)`,
+      metadata: {
+        jwtExpiresIn: '1d',
+        ip: req.ip || req.headers['x-forwarded-for'] || 'localhost',
+      }
+    })
   
     return res.status(200).json({
       message: "Login successful!",
@@ -53,6 +65,23 @@ export const loginAuthentication = async (req, res) => {
 
 
 export const logoutUserSession = async (req, res) => {
+  const secretKey = process.env.JWT_SECRET || 'fallback_super_secret_key'
+  const token = req.cookies?.token
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, secretKey)
+      await recordAuditLog({
+        user: decoded.id,
+        userEmail: decoded.email || 'user',
+        action: 'JWT_LOGOUT',
+        status: 'SUCCESS',
+        details: `JWT session terminated for ${decoded.email || decoded.id}`,
+      })
+    } catch {
+      // Ignore expired/invalid token during logout
+    }
+  }
+
   const isProduction = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true'
   res.clearCookie('token', {
     httpOnly: true,

@@ -1,4 +1,8 @@
-const API_ROOT = import.meta.env.VITE_API_BASE_URL || 'https://cloudvaultbackend-n1x9.onrender.com';
+const API_ROOT =
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV
+    ? 'http://localhost:7777'
+    : 'https://cloudvaultbackend-n1x9.onrender.com');
 
 export const API_URLS = {
   LOGIN: `${API_ROOT}/user-api/login`,
@@ -8,4 +12,21 @@ export const API_URLS = {
   FILE_UPLOAD: `${API_ROOT}/file-api/upload`,
   FILE_DELETE: (fileId) => `${API_ROOT}/file-api/delete/${fileId}`,
   LOGOUT: `${API_ROOT}/user-api/logout`,
+
+  // Distributed Storage API
+  STORAGE_OVERVIEW: (userId) => `${API_ROOT}/storage-api/overview/${userId}`,
+  STORAGE_NODE_TOGGLE: (nodeId) => `${API_ROOT}/storage-api/nodes/${nodeId}/toggle`,
+  STORAGE_UPLOAD_STREAM: `${API_ROOT}/storage-api/upload?stream=true`,
+  STORAGE_FILES: (userId) => `${API_ROOT}/storage-api/files/${userId}`,
+  STORAGE_DOWNLOAD: (fileId) => `${API_ROOT}/storage-api/download/${fileId}`,
+  STORAGE_VERIFY: (fileId) => `${API_ROOT}/storage-api/verify/${fileId}`,
+  STORAGE_SHARE: (fileId) => `${API_ROOT}/storage-api/share/${fileId}`,
+  STORAGE_SHARED_INFO: (shareToken) => `${API_ROOT}/storage-api/shared/${shareToken}`,
+  STORAGE_SHARED_DOWNLOAD: (shareToken) =>
+    `${API_ROOT}/storage-api/shared/${shareToken}?download=true`,
+  STORAGE_TRASH: (fileId) => `${API_ROOT}/storage-api/trash/${fileId}`,
+  STORAGE_RESTORE: (fileId) => `${API_ROOT}/storage-api/restore/${fileId}`,
+  STORAGE_PURGE: (fileId) => `${API_ROOT}/storage-api/purge/${fileId}`,
+  STORAGE_AUDIT_LOGS: (userId, action = 'ALL') =>
+    `${API_ROOT}/storage-api/audit-logs/${userId}?action=${encodeURIComponent(action)}`,
 };

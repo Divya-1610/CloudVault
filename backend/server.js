@@ -6,6 +6,9 @@ import cookieParser from 'cookie-parser'
 
 import {userApp} from './APIs/UserAPI.js'
 import { fileApp } from './APIs/fileAPi.js'
+import { storageApp } from './APIs/storageAPI.js'
+import { initializeStorageCluster } from './services/distributedStorage.js'
+import { startRetentionScheduler } from './services/retentionScheduler.js'
 
 config()
 const app = exp()
@@ -30,6 +33,7 @@ app.use(cors({
         }
     },
     credentials: true,
+    exposedHeaders: ['X-Integrity-Verified', 'X-Failover-Used', 'X-Nodes-Used', 'X-File-Sha256'],
     optionsSuccessStatus: 200 
 }))
 
@@ -39,12 +43,13 @@ const DBconn = async ()=>{
         try{
             await connect(process.env.DB_URL)
             console.log("db connected!!!")  
-        } catch(err) { console.log("db error occured!!",err.message) }
+            await initializeStorageCluster()
+            startRetentionScheduler()
+            console.log("distributed storage cluster & 30-day retention scheduler active")
         
-        try {
             const port = process.env.PORT || 7777
             app.listen(port,()=>console.log(`listening on port......${port}`)) }        
-        catch (err) { console.log("port error occured!!",err.message)}    
+        catch (err) { console.log(" error occured!!",err.message)}    
     }
 
     catch(err)
@@ -60,4 +65,5 @@ app.use(cookieParser()) // for cookies
 
 app.use ('/user-api',userApp)
 app.use ('/file-api',fileApp)
+app.use ('/storage-api',storageApp)
 DBconn()

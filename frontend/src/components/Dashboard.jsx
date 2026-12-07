@@ -207,6 +207,13 @@ export function Dashboard() {
             </div>
 
             <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => navigate('/dashboard')}
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-100 cursor-pointer transition-colors"
+              >
+                Distributed Vault →
+              </button>
               {user ? (
                 <>
                   <div className="flex flex-col text-right">
