@@ -20,13 +20,16 @@ A full-stack distributed file storage application built with **Node.js, Express,
 - **30-Day Trash & Automated Retention Scheduler:**
   - Soft-deleting a file moves it to Trash with a 30-day `purgeAt` deadline.
   - A background scheduler (`retentionScheduler.js`) runs at startup and hourly to permanently wipe expired encrypted chunks from all storage nodes.
+- **Registered-User Sharing:**
+  - Owners can share files with active registered Gmail accounts and choose preview-only or download access.
+  - Recipients see shared files in the Distributed Vault and Classic View; file access is checked by the backend.
 - **Security & Activity Audit Log:**
-  - Tracks `UPLOAD`, `DOWNLOAD`, `SHA256_VERIFY`, `JWT_LOGIN`, `JWT_LOGOUT`, `SOFT_DELETE`, `RESTORE`, `PERMANENT_PURGE`, `AUTO_PURGE`, and `NODE_STATUS_CHANGE`.
+  - Tracks `UPLOAD`, `DOWNLOAD`, `SHA256_VERIFY`, `JWT_LOGIN`, `JWT_LOGOUT`, `SOFT_DELETE`, `RESTORE`, `PERMANENT_PURGE`, `AUTO_PURGE`, `SHARE_UPDATE`, and `NODE_STATUS_CHANGE`.
 
 ### Distributed Dashboard UI (`/dashboard` & `/distributed`)
 - **Storage & Node Health Overview Cards:** Network used vs. available capacity, live per-node Online/Offline status toggles, and total active/trashed files & AES-256 chunk counts.
 - **Drag-and-Drop Upload Zone with Live Pipeline Tracker:** Real-time progress cards across Chunking, AES-256 Encrypting, SHA-256 Hashing, and Distributing to Nodes.
-- **File Explorer & Chunk Inspector Table:** Searchable/filterable table with `AES-256 Verified` badges, expandable per-file chunk distribution maps, live reassembly downloads, and soft delete.
+- **File Explorer & Chunk Inspector Table:** Searchable/filterable My Files and Shared with Me tabs, registered-user share controls, expandable chunk maps, and live downloads.
 - **Trash & Retention Monitor:** Live 30-day countdown timers with restore and immediate purge actions.
 - **Security & Activity Audit Log:** Filterable real-time feed of security and storage activity.
 
@@ -45,7 +48,7 @@ GDrive-Clone/
 │   │   └── cloudinary.js               # Cloudinary configuration (legacy mode)
 │   ├── models/
 │   │   ├── UserModel.js                # User schema
-│   │   ├── FileModel.js                # File, AES-256-GCM key envelope, chunks & retention schema
+│   │   ├── FileModel.js                # File, encryption, sharing permissions & retention schema
 │   │   ├── StorageNodeModel.js         # Storage node health & capacity schema
 │   │   └── AuditLogModel.js            # Security & activity audit log schema
 │   ├── services/
@@ -63,6 +66,7 @@ GDrive-Clone/
     │   │   │   ├── StorageOverviewCards.jsx
     │   │   │   ├── UploadPipelineZone.jsx
     │   │   │   ├── FileExplorerTable.jsx
+    │   │   │   ├── ShareAccessModal.jsx
     │   │   │   ├── TrashRetentionMonitor.jsx
     │   │   │   ├── SecurityAuditLog.jsx
     │   │   │   └── formatters.js
@@ -111,6 +115,8 @@ CLOUDINARY_API_SECRET=optional_for_legacy_mode
 - `GET /storage-api/files/:userId` — List active and trashed distributed files with chunk placement metadata.
 - `GET /storage-api/download/:fileId` — Reassemble chunks from online nodes (with replica failover), verify SHA-256, decrypt, and download.
 - `POST /storage-api/verify/:fileId` — Run a live AES-256-GCM + SHA-256 integrity audit across all chunks.
+- `POST /storage-api/share/:fileId/validate-user` — Check whether a Gmail belongs to an active registered account.
+- `PATCH /storage-api/share/:fileId` — Set registered recipients and their preview/download permission.
 - `DELETE /storage-api/trash/:fileId` — Soft-delete file and start the 30-day retention countdown.
 - `POST /storage-api/restore/:fileId` — Restore a soft-deleted file from Trash.
 - `DELETE /storage-api/purge/:fileId` — Immediately purge all encrypted chunks from storage nodes and remove the DB record.

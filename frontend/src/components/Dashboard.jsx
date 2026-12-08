@@ -4,6 +4,7 @@ import useAuthStore from '../store/useAuthStore'
 import logo from '../assets/logo.png'
 import { useNavigate } from 'react-router'
 import { API_URLS } from '../config/api.js'
+import ShareAccessModal from './distributed/ShareAccessModal.jsx'
 
 const IMAGE_TYPES = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif']
 const DOCUMENT_TYPES = ['pdf', 'docx', 'txt', 'pages', 'md', 'csv', 'json', 'xlsx']
@@ -28,6 +29,7 @@ export function Dashboard() {
   const [brokenImages, setBrokenImages] = useState({})
   const [previewFile, setPreviewFile] = useState(null)
   const [previewTextContent, setPreviewTextContent] = useState('')
+  const [shareModalFile, setShareModalFile] = useState(null)
 
   const handleLogout = async () => {
     try {
@@ -90,10 +92,15 @@ export function Dashboard() {
       images,
       docs,
       others,
+      shared: allFiles.filter((file) => file.isSharedWithMe).length,
     }
   }, [allFiles])
 
   const filteredFiles = useMemo(() => {
+    if (currentFolder === 'shared') {
+      return allFiles.filter((file) => file.isSharedWithMe)
+    }
+
     if (currentFolder === 'images') {
       return allFiles.filter((file) =>
         IMAGE_TYPES.includes(file.filetype?.toLowerCase())
@@ -239,6 +246,28 @@ export function Dashboard() {
     }
   }
 
+  const handleSaveShare = async (fileId, sharePayload) => {
+    try {
+      const response = await axios.patch(API_URLS.STORAGE_SHARE(fileId), sharePayload, {
+        withCredentials: true,
+      })
+      setShareModalFile(null)
+      setMsg(response.data.message || 'Sharing settings saved.')
+      fetchFiles()
+    } catch (error) {
+      throw error
+    }
+  }
+
+  const handleValidateShareUser = useCallback(async (fileId, emailAddress) => {
+    const response = await axios.post(
+      API_URLS.STORAGE_SHARE_VALIDATE_USER(fileId),
+      { email: emailAddress },
+      { withCredentials: true }
+    )
+    return response.data.payload
+  }, [])
+
   return (
     <div className="min-h-screen bg-gray-50">
       <nav className="w-full bg-white border-b border-gray-100 shadow-sm sticky top-0 z-50">
@@ -335,6 +364,7 @@ export function Dashboard() {
             <FolderButton active={currentFolder === 'images'} onClick={() => setCurrentFolder('images')} label="Images" count={folderCounts.images} />
             <FolderButton active={currentFolder === 'documents'} onClick={() => setCurrentFolder('documents')} label="Documents" count={folderCounts.docs} />
             <FolderButton active={currentFolder === 'others'} onClick={() => setCurrentFolder('others')} label="Others" count={folderCounts.others} />
+            <FolderButton active={currentFolder === 'shared'} onClick={() => setCurrentFolder('shared')} label="Shared with me" count={folderCounts.shared} />
           </div>
         </div>
 
@@ -357,6 +387,7 @@ export function Dashboard() {
               {currentFolder === 'images' && 'Images'}
               {currentFolder === 'documents' && 'Documents'}
               {currentFolder === 'others' && 'Other files'}
+              {currentFolder === 'shared' && 'Shared with me'}
             </h1>
           </div>
 
@@ -386,6 +417,8 @@ export function Dashboard() {
                 const isText = PREVIEW_TEXT_TYPES.includes(ext)
                 const previewUrl = resolvePreviewUrl(file)
                 const isImageBroken = brokenImages[file._id]
+                const isSharedWithMe = Boolean(file.isSharedWithMe)
+                const canDownload = !isSharedWithMe || file.sharePermission === 'download'
 
                 return (
                   <div
@@ -401,6 +434,11 @@ export function Dashboard() {
                           {file.filetype || 'Unknown'} •{' '}
                           {file.storageMode === 'cloudinary' ? 'Cloudinary' : 'Distributed'}
                         </p>
+                        {isSharedWithMe && (
+                          <p className="mt-1 text-[11px] font-semibold text-blue-700">
+                            Shared by {file.sharedBy || 'a registered user'} · {canDownload ? 'Download allowed' : 'Preview only'}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -453,22 +491,37 @@ export function Dashboard() {
                         👁️
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteFile(file._id, file.cloudinaryId)}
-                        className="bg-red-50 hover:bg-red-100 text-red-600 p-2 rounded-xl border border-red-100 transition-colors cursor-pointer"
-                        title="Move to Trash (30-day retention)"
-                      >
-                        🗑️
-                      </button>
+                      {!isSharedWithMe && (
+                        <button
+                          type="button"
+                          onClick={() => setShareModalFile(file)}
+                          className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs py-2 px-3 rounded-xl transition-colors cursor-pointer"
+                          title="Share with registered users"
+                        >
+                          Share
+                        </button>
+                      )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadFile(file)}
-                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-4 rounded-xl transition-all shadow-sm cursor-pointer"
-                      >
-                        ⬇️ Download
-                      </button>
+                      {!isSharedWithMe && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFile(file._id, file.cloudinaryId)}
+                          className="bg-red-50 hover:bg-red-100 text-red-600 p-2 rounded-xl border border-red-100 transition-colors cursor-pointer"
+                          title="Move to Trash (30-day retention)"
+                        >
+                          🗑️
+                        </button>
+                      )}
+
+                      {canDownload && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadFile(file)}
+                          className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-4 rounded-xl transition-all shadow-sm cursor-pointer"
+                        >
+                          ⬇️ Download
+                        </button>
+                      )}
                     </div>
                   </div>
                 )
@@ -495,13 +548,15 @@ export function Dashboard() {
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleDownloadFile(previewFile)}
-                  className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl cursor-pointer"
-                >
-                  ⬇️ Download
-                </button>
+                {(!previewFile.isSharedWithMe || previewFile.sharePermission === 'download') && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadFile(previewFile)}
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl cursor-pointer"
+                  >
+                    ⬇️ Download
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPreviewFile(null)}
@@ -515,7 +570,7 @@ export function Dashboard() {
             <div className="flex-1 bg-gray-50 overflow-auto flex items-center justify-center p-4 min-h-[300px]">
               {IMAGE_TYPES.includes(previewFile.filetype?.toLowerCase()) ? (
                 <img
-                  src={resolvePreviewUrl(previewFile)}
+                  src={`${resolvePreviewUrl(previewFile)}${previewFile.isSharedWithMe && previewFile.sharePermission !== 'download' ? '#toolbar=0&navpanes=0' : ''}`}
                   alt={previewFile.filename}
                   className="max-h-[70vh] max-w-full object-contain rounded-xl shadow-sm"
                 />
@@ -543,6 +598,15 @@ export function Dashboard() {
             </div>
           </div>
         </div>
+      )}
+
+      {shareModalFile && (
+        <ShareAccessModal
+          file={shareModalFile}
+          onClose={() => setShareModalFile(null)}
+          onSaveShare={handleSaveShare}
+          onValidateUser={handleValidateShareUser}
+        />
       )}
     </div>
   )

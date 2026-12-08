@@ -11,6 +11,7 @@ const ACTION_BADGES = {
   RESTORE: { label: 'RESTORE', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   PERMANENT_PURGE: { label: 'PURGED', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
   AUTO_PURGE: { label: 'AUTO PURGE', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+  SHARE_UPDATE: { label: 'SHARING', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
   NODE_STATUS_CHANGE: { label: 'NODE', cls: 'bg-orange-50 text-orange-700 border-orange-200' },
 };
 

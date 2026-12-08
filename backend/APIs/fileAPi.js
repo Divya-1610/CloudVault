@@ -1,6 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import { FileModel } from '../models/FileModel.js';
+import { UserModel } from '../models/UserModel.js';
 import { recordAuditLog } from '../services/auditLogger.js';
 import { processAndDistributeUpload, purgeFileChunksAndRecord } from '../services/distributedStorage.js';
 import { RETENTION_DAYS } from '../services/retentionScheduler.js';
@@ -55,21 +56,59 @@ fileApp.get('/list/:userId', async (req, res) => {
             return res.status(403).json({ message: ["You can only view files in your own vault"] });
         }
 
-        const userFiles = await FileModel.find({
+        const [userFiles, sharedDocuments] = await Promise.all([
+          FileModel.find({
             user: userId,
             isDeleted: { $ne: true },
-        }).sort({ createdAt: -1 }).lean();
-        const payload = userFiles.map((file) => {
+          }).sort({ createdAt: -1 }).lean(),
+          FileModel.find({
+            user: { $ne: userId },
+            sharingEnabled: true,
+            accessLevel: 'restricted',
+            isDeleted: { $ne: true },
+            'sharedWith.email': user.email.trim().toLowerCase(),
+          }).sort({ createdAt: -1 }).lean(),
+        ]);
+        const ownedPayload = userFiles.map((file) => {
+            const safeFile = { ...file };
+            delete safeFile.encryptedFileKey;
+            delete safeFile.fileKeyIv;
+            delete safeFile.fileKeyAuthTag;
+            if (safeFile.sharingEnabled !== true) {
+                safeFile.sharingEnabled = false;
+                safeFile.accessLevel = 'private';
+                safeFile.sharedWith = [];
+            }
+            return safeFile;
+        });
+        const ownerIds = [...new Set(sharedDocuments.map((file) => String(file.user)))];
+        const owners = await UserModel.find({ _id: { $in: ownerIds } }, { email: 1 }).lean();
+        const ownerEmails = new Map(owners.map((owner) => [String(owner._id), owner.email]));
+        const sharedPayload = sharedDocuments.map((file) => {
+            const matchingPermissions = (file.sharedWith || [])
+              .filter((person) => person.email?.trim().toLowerCase() === user.email.trim().toLowerCase())
+              .map((person) => person.permission);
+            const permission = matchingPermissions.length && matchingPermissions.every((value) => value === 'download')
+              ? 'download'
+              : 'view';
             const safeFile = { ...file };
             delete safeFile.encryptedFileKey;
             delete safeFile.fileKeyIv;
             delete safeFile.fileKeyAuthTag;
             delete safeFile.sharedWith;
-            delete safeFile.accessLevel;
-            delete safeFile.shareToken;
-            delete safeFile.shareExpiresAt;
-            return safeFile;
+            delete safeFile.user;
+            delete safeFile.fileUrl;
+            delete safeFile.cloudinaryId;
+            return {
+              ...safeFile,
+              isSharedWithMe: true,
+              sharePermission: permission,
+              sharedBy: ownerEmails.get(String(file.user)) || 'Vault owner',
+            };
         });
+        const payload = [...ownedPayload, ...sharedPayload].sort(
+          (left, right) => new Date(right.createdAt || 0) - new Date(left.createdAt || 0)
+        );
         return res.status(200).json({ payload });
     } catch (err) {
         return res.status(500).json({ message: [err.message] });

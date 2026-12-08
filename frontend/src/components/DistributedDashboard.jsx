@@ -9,6 +9,7 @@ import UploadPipelineZone from './distributed/UploadPipelineZone.jsx';
 import FileExplorerTable from './distributed/FileExplorerTable.jsx';
 import TrashRetentionMonitor from './distributed/TrashRetentionMonitor.jsx';
 import SecurityAuditLog from './distributed/SecurityAuditLog.jsx';
+import ShareAccessModal from './distributed/ShareAccessModal.jsx';
 
 const INITIAL_PIPELINE = {
   chunking: { status: 'idle', progress: 0, detail: 'Splitting file into shards' },
@@ -29,6 +30,7 @@ export default function DistributedDashboard() {
 
   const [overview, setOverview] = useState(null);
   const [activeFiles, setActiveFiles] = useState([]);
+  const [sharedFiles, setSharedFiles] = useState([]);
   const [trashedFiles, setTrashedFiles] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(() => Boolean(userId));
@@ -43,6 +45,7 @@ export default function DistributedDashboard() {
   const [verifyingId, setVerifyingId] = useState(null);
   const [distributingId, setDistributingId] = useState(null);
   const [trashBusyId, setTrashBusyId] = useState(null);
+  const [shareModalFile, setShareModalFile] = useState(null);
 
   const [banner, setBanner] = useState(null); // { type: 'success' | 'error' | 'info', text }
 
@@ -62,6 +65,7 @@ export default function DistributedDashboard() {
 
       setOverview(overviewRes.data.payload);
       setActiveFiles(filesRes.data.payload?.activeFiles || []);
+      setSharedFiles(filesRes.data.payload?.sharedFiles || []);
       setTrashedFiles(filesRes.data.payload?.trashedFiles || []);
       setAuditLogs(logsRes.data.payload || []);
     } catch (err) {
@@ -300,6 +304,29 @@ export default function DistributedDashboard() {
     }
   };
 
+  const handleSaveShare = async (fileId, sharePayload) => {
+    try {
+      const res = await axios.patch(API_URLS.STORAGE_SHARE(fileId), sharePayload, {
+        withCredentials: true,
+      });
+      setShareModalFile(null);
+      showBanner('success', res.data.message || 'Sharing settings saved.');
+      await fetchAllData();
+    } catch (err) {
+      showBanner('error', err.response?.data?.message?.[0] || 'Could not save sharing settings.');
+      throw err;
+    }
+  };
+
+  const handleValidateShareUser = useCallback(async (fileId, emailAddress) => {
+    const res = await axios.post(
+      API_URLS.STORAGE_SHARE_VALIDATE_USER(fileId),
+      { email: emailAddress },
+      { withCredentials: true }
+    );
+    return res.data.payload;
+  }, []);
+
   const handleSoftDelete = async (file) => {
     try {
       const res = await axios.delete(API_URLS.STORAGE_TRASH(file._id), {
@@ -488,6 +515,7 @@ export default function DistributedDashboard() {
 
             <FileExplorerTable
               files={activeFiles}
+              sharedFiles={sharedFiles}
               nodes={overview?.nodes || []}
               downloadingId={downloadingId}
               verifyingId={verifyingId}
@@ -495,6 +523,7 @@ export default function DistributedDashboard() {
               onDownload={handleDownload}
               onVerify={handleVerifyIntegrity}
               onDistribute={handleDistributeClassic}
+              onOpenShare={(file) => setShareModalFile(file)}
               onSoftDelete={handleSoftDelete}
               onRefresh={() => fetchAllData()}
             />
@@ -516,6 +545,15 @@ export default function DistributedDashboard() {
           </>
         )}
       </main>
+
+      {shareModalFile && (
+        <ShareAccessModal
+          file={shareModalFile}
+          onClose={() => setShareModalFile(null)}
+          onSaveShare={handleSaveShare}
+          onValidateUser={handleValidateShareUser}
+        />
+      )}
 
     </div>
   );

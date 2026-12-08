@@ -22,6 +22,7 @@ frontend/src/
 ├── components/
 │   ├── distributed/
 │   │   ├── FileExplorerTable.jsx
+│   │   ├── ShareAccessModal.jsx
 │   │   ├── SecurityAuditLog.jsx
 │   │   ├── StorageOverviewCards.jsx
 │   │   ├── TrashRetentionMonitor.jsx

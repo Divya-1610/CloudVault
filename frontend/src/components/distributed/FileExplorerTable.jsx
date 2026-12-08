@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { API_URLS } from '../../config/api.js';
 import { formatBytes, formatDateTime } from './formatters.js';
 
@@ -10,6 +10,7 @@ const ACTION_BUTTON_DANGER = 'px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 
 
 export default function FileExplorerTable({
   files = [],
+  sharedFiles = [],
   nodes = [],
   downloadingId,
   verifyingId,
@@ -17,10 +18,12 @@ export default function FileExplorerTable({
   onDownload,
   onVerify,
   onDistribute,
+  onOpenShare,
   onSoftDelete,
   onRefresh,
 }) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeView, setActiveView] = useState('mine');
   const [inspectedFileId, setInspectedFileId] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
   const [brokenPreviews, setBrokenPreviews] = useState({});
@@ -29,22 +32,35 @@ export default function FileExplorerTable({
     () => new Map(nodes.map((node) => [node.nodeId, node.status])),
     [nodes]
   );
+  useEffect(() => {
+    if (files.length === 0 && sharedFiles.length > 0) setActiveView('shared');
+  }, [files.length, sharedFiles.length]);
+
+  const currentFiles = activeView === 'shared' ? sharedFiles : files;
   const visibleFiles = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return files.filter((file) => !query || file.filename?.toLowerCase().includes(query));
-  }, [files, searchQuery]);
+    return currentFiles.filter((file) => !query || file.filename?.toLowerCase().includes(query));
+  }, [currentFiles, searchQuery]);
 
   return (
     <section className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
       <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-black text-gray-900">
-            Your files
+            {activeView === 'shared' ? 'Shared with me' : 'Your files'}
           </h2>
           <p className="text-xs text-gray-500 mt-1">
-            {files.length} {files.length === 1 ? 'file' : 'files'}
-            {' · Classic View changes sync here automatically'}
+            {currentFiles.length} {currentFiles.length === 1 ? 'file' : 'files'}
+            {activeView === 'mine' ? ' · Classic View changes sync here automatically' : ' · Shared by registered users'}
           </p>
+          <div className="flex gap-1 mt-3">
+            <button type="button" onClick={() => setActiveView('mine')} className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activeView === 'mine' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+              My files ({files.length})
+            </button>
+            <button type="button" onClick={() => setActiveView('shared')} className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activeView === 'shared' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+              Shared with me ({sharedFiles.length})
+            </button>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <input
@@ -70,10 +86,12 @@ export default function FileExplorerTable({
         <div className="py-14 px-5 text-center">
           <p className="text-3xl mb-2">📁</p>
           <p className="text-sm font-bold text-gray-800">
-            {files.length === 0 ? 'No files yet' : 'No files match your search'}
+            {currentFiles.length === 0
+              ? activeView === 'shared' ? 'No files have been shared with you yet' : 'No files yet'
+              : 'No files match your search'}
           </p>
           <p className="text-xs text-gray-500 mt-1">
-            Drop files above or upload them from Classic View.
+            {activeView === 'shared' ? 'Files shared with your registered account will appear here.' : 'Drop files above or upload them from Classic View.'}
           </p>
         </div>
       ) : (
@@ -85,6 +103,9 @@ export default function FileExplorerTable({
             const extension = file.filetype?.toLowerCase() || 'file';
             const isImage = IMAGE_TYPES.includes(extension) || file.mimeType?.startsWith('image/');
             const isInspecting = inspectedFileId === file._id;
+            const isSharedWithMe = Boolean(file.isSharedWithMe);
+            const canDownload = !isSharedWithMe || file.sharePermission === 'download';
+            const isShared = isSharedWithMe || file.sharedWith?.length > 0;
 
             return (
               <article key={file._id} className="p-4 sm:p-5">
@@ -119,12 +140,15 @@ export default function FileExplorerTable({
                       }`}>
                         {isDistributed ? 'Distributed' : 'Classic upload'}
                       </span>
+                      {isShared && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700">{isSharedWithMe ? 'Shared with you' : 'Shared'}</span>}
                     </div>
                     <p className="text-xs text-gray-500 mt-1">
                       {formatBytes(file.size)} · {formatDateTime(file.createdAt)}
                     </p>
                     <p className="text-xs text-gray-500 mt-1">
-                      {isDistributed
+                      {isSharedWithMe
+                        ? `Shared by ${file.sharedBy || 'a registered user'} · ${canDownload ? 'Can download' : 'Preview only'}`
+                        : isDistributed
                         ? `${chunkCount} ${chunkCount === 1 ? 'fragment' : 'fragments'} · ${file.replicationFactor || 1}× copies`
                         : 'Stored from Classic View · ready to encrypt and distribute'}
                     </p>
@@ -141,14 +165,16 @@ export default function FileExplorerTable({
                     >
                       {isInspecting ? 'Close details' : 'Inspect'}
                     </button>
-                    <button
-                      type="button"
-                      disabled={downloadingId === file._id}
-                      onClick={() => onDownload(file)}
-                      className={ACTION_BUTTON_PRIMARY}
-                    >
-                      {downloadingId === file._id ? 'Preparing…' : 'Download'}
-                    </button>
+                    {canDownload && (
+                      <button
+                        type="button"
+                        disabled={downloadingId === file._id}
+                        onClick={() => onDownload(file)}
+                        className={ACTION_BUTTON_PRIMARY}
+                      >
+                        {downloadingId === file._id ? 'Preparing…' : 'Download'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -163,7 +189,11 @@ export default function FileExplorerTable({
                         </p>
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {isDistributed ? (
+                        {isSharedWithMe ? (
+                          <span className="px-3 py-2 rounded-xl bg-indigo-50 text-xs font-bold text-indigo-700">
+                            {canDownload ? 'Download access' : 'Preview-only access'}
+                          </span>
+                        ) : isDistributed ? (
                           <button
                             type="button"
                             disabled={verifyingId === file._id}
@@ -182,7 +212,12 @@ export default function FileExplorerTable({
                             {distributingId === file._id ? 'Encrypting…' : 'Encrypt & distribute'}
                           </button>
                         )}
-                        <button type="button" onClick={() => onSoftDelete(file)} className={ACTION_BUTTON_DANGER}>Move to Trash</button>
+                        {!isSharedWithMe && (
+                          <>
+                            <button type="button" onClick={() => onOpenShare(file)} className={ACTION_BUTTON}>Share</button>
+                            <button type="button" onClick={() => onSoftDelete(file)} className={ACTION_BUTTON_DANGER}>Move to Trash</button>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -229,7 +264,9 @@ export default function FileExplorerTable({
                       </>
                     ) : (
                       <p className="text-xs text-gray-600">
-                        This file was added in Classic View. Encrypt and distribute it to create fragments across storage nodes.
+                        {isSharedWithMe
+                          ? 'This shared file is stored from Classic View and has no node fragment map yet.'
+                          : 'This file was added in Classic View. Encrypt and distribute it to create fragments across storage nodes.'}
                       </p>
                     )}
                   </div>
@@ -254,6 +291,10 @@ function PreviewDialog({ file, onClose }) {
   const isImage = IMAGE_TYPES.includes(extension) || mimeType.startsWith('image/');
   const isVideo = mimeType.startsWith('video/') || ['mp4', 'webm', 'mov'].includes(extension);
   const isAudio = mimeType.startsWith('audio/') || ['mp3', 'wav', 'ogg'].includes(extension);
+  const canDownload = !file.isSharedWithMe || file.sharePermission === 'download';
+  const inlinePreviewUrl = !canDownload && extension === 'pdf'
+    ? `${previewUrl}#toolbar=0&navpanes=0`
+    : previewUrl;
   return (
     <div
       role="presentation"
@@ -272,11 +313,11 @@ function PreviewDialog({ file, onClose }) {
           {isImage ? (
             <img src={previewUrl} alt={file.filename} className="max-w-full max-h-[75vh] object-contain" />
           ) : isVideo ? (
-            <video src={previewUrl} controls className="max-w-full max-h-[75vh]" />
+            <video src={previewUrl} controls controlsList={canDownload ? undefined : 'nodownload'} className="max-w-full max-h-[75vh]" />
           ) : isAudio ? (
-            <audio src={previewUrl} controls />
+            <audio src={previewUrl} controls controlsList={canDownload ? undefined : 'nodownload'} />
           ) : extension === 'pdf' || TEXT_TYPES.includes(extension) ? (
-            <iframe src={previewUrl} title={`Preview ${file.filename}`} className="w-full h-[72vh] border border-gray-200 bg-white rounded-lg" />
+            <iframe src={inlinePreviewUrl} title={`Preview ${file.filename}`} className="w-full h-[72vh] border border-gray-200 bg-white rounded-lg" />
           ) : (
             <div className="text-center p-8">
               <span className="text-4xl">📄</span>

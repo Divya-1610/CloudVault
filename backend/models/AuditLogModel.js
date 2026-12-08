@@ -23,6 +23,7 @@ const auditLogSchema = new Schema(
         "RESTORE",
         "PERMANENT_PURGE",
         "AUTO_PURGE",
+        "SHARE_UPDATE",
         "NODE_STATUS_CHANGE",
       ],
       required: true,

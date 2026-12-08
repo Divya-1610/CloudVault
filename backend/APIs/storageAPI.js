@@ -29,10 +29,12 @@ function sanitizeFileForClient(fileDoc) {
   delete obj.encryptedFileKey;
   delete obj.fileKeyIv;
   delete obj.fileKeyAuthTag;
-  delete obj.sharedWith;
-  delete obj.accessLevel;
-  delete obj.shareToken;
-  delete obj.shareExpiresAt;
+  // Old share records stay disabled unless the owner explicitly saves them
+  // again with the current sharing flow.
+  if (obj.sharingEnabled !== true) {
+    obj.sharedWith = [];
+    obj.accessLevel = "private";
+  }
   return obj;
 }
 
@@ -72,17 +74,41 @@ async function requireFileOwner(req, res, file) {
   return user;
 }
 
-async function requireFileAccess(req, res, file) {
+function getCollaboratorPermission(file, email) {
+  const matches = (file.sharedWith || []).filter(
+    (entry) => entry.email?.trim().toLowerCase() === email?.trim().toLowerCase()
+  );
+  if (!matches.length) return null;
+  return matches.every((entry) => entry.permission === "download") ? "download" : "view";
+}
+
+async function requireFileAccess(req, res, file, { download = false } = {}) {
   const user = await getAuthenticatedUser(req);
   if (!user) {
     res.status(401).json({ message: ["Please sign in to access this file"] });
     return null;
   }
   if (String(user._id) === String(file.user)) {
-    return { user, isOwner: true };
+    return { user, isOwner: true, permission: "download" };
   }
-  res.status(403).json({ message: ["Only the file owner can access this file"] });
-  return null;
+  if (!file.sharingEnabled || file.accessLevel !== "restricted") {
+    res.status(403).json({ message: ["This file is not shared with your account"] });
+    return null;
+  }
+  const permission = getCollaboratorPermission(file, user.email);
+  if (!permission) {
+    res.status(403).json({ message: ["This file is not shared with your account"] });
+    return null;
+  }
+  if (download && permission !== "download") {
+    res.status(403).json({ message: ["This share only allows previewing the file"] });
+    return null;
+  }
+  if (permission === "view" && getPreviewMimeType(file) === "application/octet-stream") {
+    res.status(403).json({ message: ["This file type does not support preview-only access"] });
+    return null;
+  }
+  return { user, isOwner: false, permission };
 }
 
 const PREVIEW_MIME_TYPES = {
@@ -132,7 +158,8 @@ function setInlinePreviewHeaders(res, file) {
 storageApp.get("/overview/:userId", async (req, res) => {
   try {
     const { userId } = req.params;
-    if (!(await requireUserId(req, res, userId))) return;
+    const viewer = await requireUserId(req, res, userId);
+    if (!viewer) return;
     await reconcileNodeUsageStats();
     const nodes = await StorageNodeModel.find().sort({ nodeId: 1 }).lean();
 
@@ -307,7 +334,8 @@ storageApp.post("/upload", upload.single("file"), async (req, res) => {
 storageApp.get("/files/:userId", async (req, res) => {
   try {
     const { userId } = req.params;
-    if (!(await requireUserId(req, res, userId))) return;
+    const viewer = await requireUserId(req, res, userId);
+    if (!viewer) return;
     const files = await FileModel.find({
       user: userId,
     })
@@ -321,8 +349,35 @@ storageApp.get("/files/:userId", async (req, res) => {
     );
     const trashedFiles = sanitized.filter((f) => f.isDeleted);
 
+    const sharedDocuments = await FileModel.find({
+      user: { $ne: userId },
+      sharingEnabled: true,
+      accessLevel: "restricted",
+      isDeleted: { $ne: true },
+      "sharedWith.email": viewer.email.trim().toLowerCase(),
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+    const ownerIds = [...new Set(sharedDocuments.map((file) => String(file.user)))];
+    const owners = await UserModel.find({ _id: { $in: ownerIds } }, { email: 1 }).lean();
+    const ownerEmails = new Map(owners.map((owner) => [String(owner._id), owner.email]));
+    const sharedFiles = sharedDocuments.map((file) => {
+      const sharedFile = sanitizeFileForClient(file);
+      const permission = getCollaboratorPermission(file, viewer.email) || "view";
+      delete sharedFile.sharedWith;
+      delete sharedFile.user;
+      delete sharedFile.fileUrl;
+      delete sharedFile.cloudinaryId;
+      return {
+        ...sharedFile,
+        isSharedWithMe: true,
+        sharePermission: permission,
+        sharedBy: ownerEmails.get(String(file.user)) || "Vault owner",
+      };
+    });
+
     return res.status(200).json({
-      payload: { activeFiles, trashedFiles, classicFiles },
+      payload: { activeFiles, trashedFiles, classicFiles, sharedFiles },
     });
   } catch (err) {
     return res.status(500).json({ message: [err.message] });
@@ -368,7 +423,7 @@ storageApp.get("/download/:fileId", async (req, res) => {
       return res.status(404).json({ message: ["File not found"] });
     }
     if (file.isDeleted) return res.status(404).json({ message: ["File is in Trash"] });
-    const fileAccess = await requireFileAccess(req, res, file);
+    const fileAccess = await requireFileAccess(req, res, file, { download: true });
     if (!fileAccess) return;
 
     const userEmail = fileAccess.user.email;
@@ -534,6 +589,128 @@ storageApp.post("/verify/:fileId", async (req, res) => {
     return res.status(200).json({
       message: "SHA-256 & AES-256-GCM integrity verified!",
       payload: verificationReport,
+    });
+  } catch (err) {
+    return res.status(500).json({ message: [err.message] });
+  }
+});
+
+// Check whether an address belongs to an active registered user.
+storageApp.post("/share/:fileId/validate-user", async (req, res) => {
+  try {
+    const file = await FileModel.findById(req.params.fileId);
+    if (!file) return res.status(404).json({ message: ["File not found"] });
+    const owner = await requireFileOwner(req, res, file);
+    if (!owner) return;
+
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^[a-z0-9.]+@gmail\.com$/.test(email)) {
+      return res.status(200).json({ payload: { exists: false, email } });
+    }
+    if (email === owner.email.toLowerCase()) {
+      return res.status(200).json({ payload: { exists: false, self: true, email } });
+    }
+
+    const registeredUser = await UserModel.findOne({ email, isActive: true }, { email: 1 }).lean();
+    return res.status(200).json({
+      payload: { exists: Boolean(registeredUser), email: registeredUser?.email || email },
+    });
+  } catch (err) {
+    return res.status(500).json({ message: [err.message] });
+  }
+});
+
+// Save registered-user access. Files uploaded through legacy Cloudinary storage
+// are moved into encrypted storage before they can be shared.
+storageApp.patch("/share/:fileId", async (req, res) => {
+  try {
+    const file = await FileModel.findById(req.params.fileId);
+    if (!file) return res.status(404).json({ message: ["File not found"] });
+    const owner = await requireFileOwner(req, res, file);
+    if (!owner) return;
+
+    if (!Array.isArray(req.body?.sharedWith)) {
+      return res.status(400).json({ message: ["Share recipients must be a list of users"] });
+    }
+
+    const collaborators = req.body.sharedWith
+      .filter((person) => person?.email)
+      .map((person) => ({
+        email: String(person.email).trim().toLowerCase(),
+        permission: person.permission === "download" ? "download" : "view",
+        addedAt: person.addedAt || new Date(),
+      }));
+    if (collaborators.some((person) => !/^[a-z0-9.]+@gmail\.com$/.test(person.email))) {
+      return res.status(400).json({ message: ["Each recipient must use a valid Gmail address"] });
+    }
+
+    const deduplicated = new Map();
+    for (const person of collaborators) {
+      const existing = deduplicated.get(person.email);
+      deduplicated.set(person.email, {
+        ...person,
+        permission: existing?.permission === "view" || person.permission === "view" ? "view" : "download",
+      });
+    }
+    const recipients = [...deduplicated.values()];
+    if (recipients.some((person) => person.permission === "view") && getPreviewMimeType(file) === "application/octet-stream") {
+      return res.status(400).json({ message: ["Preview-only access is unavailable for this file type"] });
+    }
+
+    const recipientEmails = recipients.map((person) => person.email);
+    if (recipientEmails.includes(owner.email.toLowerCase())) {
+      return res.status(400).json({ message: ["You cannot share a file with your own account"] });
+    }
+    const registeredUsers = recipientEmails.length
+      ? await UserModel.find({ email: { $in: recipientEmails }, isActive: true }, { email: 1 }).lean()
+      : [];
+    const registeredEmails = new Set(registeredUsers.map((person) => person.email.toLowerCase()));
+    const unknownEmails = recipientEmails.filter((email) => !registeredEmails.has(email));
+    if (unknownEmails.length) {
+      return res.status(400).json({
+        message: [`These addresses are not active registered users: ${unknownEmails.join(", ")}`],
+      });
+    }
+
+    if (recipients.length && !(file.storageMode === "distributed" && file.chunks?.length)) {
+      if (!file.fileUrl) {
+        return res.status(400).json({ message: ["This file cannot be secured for sharing"] });
+      }
+      const upstream = await fetch(file.fileUrl);
+      if (!upstream.ok) {
+        return res.status(502).json({ message: ["Could not secure this file before sharing"] });
+      }
+      const userEmail = await resolveUserEmail(file.user);
+      await processAndDistributeUpload({
+        buffer: Buffer.from(await upstream.arrayBuffer()),
+        originalname: file.filename,
+        mimetype: file.mimeType || upstream.headers.get("content-type") || "application/octet-stream",
+        userId: file.user,
+        userEmail,
+        existingFileDoc: file,
+      });
+    }
+
+    file.sharedWith = recipients;
+    file.sharingEnabled = recipients.length > 0;
+    file.accessLevel = recipients.length ? "restricted" : "private";
+    await file.save();
+
+    const userEmail = await resolveUserEmail(file.user);
+    await recordAuditLog({
+      user: file.user,
+      userEmail,
+      action: "SHARE_UPDATE",
+      status: "SUCCESS",
+      fileId: file._id,
+      filename: file.filename,
+      details: `Shared ${file.filename} with ${recipients.length} registered user(s)`,
+      metadata: { accessLevel: file.accessLevel, collaborators: recipients.map((person) => person.email) },
+    });
+
+    return res.status(200).json({
+      message: "Sharing settings saved",
+      payload: sanitizeFileForClient(file),
     });
   } catch (err) {
     return res.status(500).json({ message: [err.message] });
