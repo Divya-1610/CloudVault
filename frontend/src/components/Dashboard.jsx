@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
 import useAuthStore from '../store/useAuthStore'
 import logo from '../assets/logo.png'
 import { useNavigate } from 'react-router'
 import { API_URLS } from '../config/api.js'
 
-const IMAGE_TYPES = ['png', 'jpg', 'jpeg', 'webp']
-const DOCUMENT_TYPES = ['pdf', 'docx', 'txt', 'pages']
+const IMAGE_TYPES = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif']
+const DOCUMENT_TYPES = ['pdf', 'docx', 'txt', 'pages', 'md', 'csv', 'json', 'xlsx']
+const PREVIEW_TEXT_TYPES = ['txt', 'md', 'json', 'csv', 'log']
 const KNOWN_TYPES = [...IMAGE_TYPES, ...DOCUMENT_TYPES]
 
 export function Dashboard() {
@@ -24,13 +25,25 @@ export function Dashboard() {
   const [isUploading, setIsUploading] = useState(false)
   const [msg, setMsg] = useState('')
   const [errmsg, setErrmsg] = useState('')
+  const [brokenImages, setBrokenImages] = useState({})
+  const [previewFile, setPreviewFile] = useState(null)
+  const [previewTextContent, setPreviewTextContent] = useState('')
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await axios.post(API_URLS.LOGOUT, {}, { withCredentials: true })
+    } catch {
+      // Finish local logout even if the server can't be reached.
+    }
     logoutUser()
     navigate('/login')
   }
 
-  const fetchFiles = async () => {
+  const resolvePreviewUrl = (file) => API_URLS.STORAGE_PREVIEW(file._id)
+
+  const resolveDownloadUrl = (file) => API_URLS.STORAGE_DOWNLOAD(file._id)
+
+  const fetchFiles = useCallback(async ({ quiet = false } = {}) => {
     if (!userId) return
 
     try {
@@ -40,16 +53,24 @@ export function Dashboard() {
 
       if (resobj.status === 200) {
         setAllFiles(resobj.data.payload || [])
+        setBrokenImages({})
       }
     } catch (err) {
       console.error(err)
-      setErrmsg('Could not sync your cloud storage directory.')
+      if (!quiet) setErrmsg('Could not sync your cloud storage directory.')
     }
-  }
+  }, [userId])
 
   useEffect(() => {
+    if (!userId) return
     fetchFiles()
-  }, [userId])
+  }, [fetchFiles, userId])
+
+  useEffect(() => {
+    if (!userId) return undefined
+    const intervalId = window.setInterval(() => fetchFiles({ quiet: true }), 15000)
+    return () => window.clearInterval(intervalId)
+  }, [fetchFiles, userId])
 
   const folderCounts = useMemo(() => {
     let images = 0
@@ -116,13 +137,13 @@ export function Dashboard() {
       setMsg('')
       setErrmsg('')
 
-      const resobj = await axios.post(API_URLS.FILE_UPLOAD, formData, {
+      const resobj = await axios.post(API_URLS.STORAGE_UPLOAD, formData, {
         withCredentials: true,
         headers: { 'Content-Type': 'multipart/form-data' },
       })
 
       if (resobj.status === 201 || resobj.status === 200) {
-        setMsg('File safely deployed to cloud storage!')
+        setMsg('File encrypted and distributed across storage nodes!')
         fetchFiles()
       }
     } catch (err) {
@@ -142,7 +163,12 @@ export function Dashboard() {
   }
 
   const handleDeleteFile = async (id, cloudinaryPublicId) => {
-    if (!window.confirm('Are you sure you want to permanently erase this cloud file?')) return
+    if (
+      !window.confirm(
+        'Move this file to Trash? (Retained for 30 days in Distributed Vault before permanent purge.)'
+      )
+    )
+      return
 
     try {
       setMsg('')
@@ -154,26 +180,52 @@ export function Dashboard() {
       })
 
       if (resobj.status === 200) {
-        setMsg(resobj.data.message || 'File deleted successfully!')
+        setMsg(resobj.data.message || 'File moved to Trash!')
         fetchFiles()
       }
     } catch (err) {
       console.error(err)
-      setErrmsg(err.response?.data?.message || 'Could not complete drop command.')
+      setErrmsg(err.response?.data?.message || 'Could not complete delete command.')
     }
   }
 
-  const handleDownloadFile = async (fileUrl, filename) => {
+  const handleOpenPreview = async (file) => {
+    setPreviewFile(file)
+    setPreviewTextContent('')
+    const ext = file.filetype?.toLowerCase()
+    if (PREVIEW_TEXT_TYPES.includes(ext)) {
+      try {
+        const res = await fetch(resolvePreviewUrl(file), {
+          credentials: 'include',
+        })
+        if (res.ok) {
+          const text = await res.text()
+          setPreviewTextContent(text.slice(0, 20000))
+        }
+      } catch {
+        setPreviewTextContent('Unable to load text preview.')
+      }
+    }
+  }
+
+  const handleDownloadFile = async (file) => {
     try {
       setMsg('Preparing download stream...')
+      setErrmsg('')
 
-      const response = await fetch(fileUrl)
+      const downloadUrl = resolveDownloadUrl(file)
+      const response = await fetch(downloadUrl, {
+        credentials: 'include',
+      })
+      if (!response.ok) {
+        throw new Error('Download stream returned an error.')
+      }
       const blob = await response.blob()
       const localUrl = window.URL.createObjectURL(blob)
 
       const virtualLink = document.createElement('a')
       virtualLink.href = localUrl
-      virtualLink.setAttribute('download', filename)
+      virtualLink.setAttribute('download', file.filename)
       document.body.appendChild(virtualLink)
       virtualLink.click()
       virtualLink.remove()
@@ -182,7 +234,8 @@ export function Dashboard() {
       setMsg('')
     } catch (err) {
       console.error('Download failed:', err)
-      setErrmsg('Download failed. Link might be restricted by cross-origin rules.')
+      setMsg('')
+      setErrmsg('Download failed. Link might be restricted or storage node offline.')
     }
   }
 
@@ -327,34 +380,61 @@ export function Dashboard() {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredFiles.map((file) => {
-                const isImage = IMAGE_TYPES.includes(file.filetype?.toLowerCase())
+                const ext = file.filetype?.toLowerCase()
+                const isImage = IMAGE_TYPES.includes(ext)
+                const isPdf = ext === 'pdf'
+                const isText = PREVIEW_TEXT_TYPES.includes(ext)
+                const previewUrl = resolvePreviewUrl(file)
+                const isImageBroken = brokenImages[file._id]
 
                 return (
                   <div
                     key={file._id}
                     className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden flex flex-col"
                   >
-                    <div className="p-4 flex items-start gap-3">
+                    <div className="p-4 flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <h3 className="font-black text-gray-800 truncate">
                           {file.filename}
                         </h3>
                         <p className="text-xs font-semibold text-gray-400 uppercase">
-                          {file.filetype || 'Unknown'}
+                          {file.filetype || 'Unknown'} •{' '}
+                          {file.storageMode === 'cloudinary' ? 'Cloudinary' : 'Distributed'}
                         </p>
                       </div>
                     </div>
 
-                    <div className="h-40 bg-gray-100 flex items-center justify-center overflow-hidden">
-                      {isImage ? (
+                    <div
+                      onClick={() => handleOpenPreview(file)}
+                      className="h-40 bg-gray-100 flex items-center justify-center overflow-hidden cursor-pointer relative group"
+                      title="Click to preview"
+                    >
+                      {isImage && !isImageBroken ? (
                         <img
-                          src={file.fileUrl}
+                          src={previewUrl}
                           alt={file.filename}
-                          className="w-full h-full object-cover"
+                          onError={() =>
+                            setBrokenImages((prev) => ({ ...prev, [file._id]: true }))
+                          }
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                         />
+                      ) : isPdf ? (
+                        <div className="text-center px-3">
+                          <span className="text-3xl block mb-1">📄</span>
+                          <span className="text-xs font-bold text-blue-600">
+                            Click to Preview PDF
+                          </span>
+                        </div>
+                      ) : isText ? (
+                        <div className="text-center px-3">
+                          <span className="text-3xl block mb-1">📝</span>
+                          <span className="text-xs font-bold text-blue-600">
+                            Click to Preview Text
+                          </span>
+                        </div>
                       ) : (
                         <span className="text-sm font-semibold text-gray-400">
-                          No Preview Available
+                          {isImageBroken ? 'Preview Unavailable' : 'Click for File Details'}
                         </span>
                       )}
                     </div>
@@ -365,16 +445,27 @@ export function Dashboard() {
                       </span>
 
                       <button
+                        type="button"
+                        onClick={() => handleOpenPreview(file)}
+                        className="bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs py-2 px-2.5 rounded-xl transition-colors cursor-pointer"
+                        title="Preview file"
+                      >
+                        👁️
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => handleDeleteFile(file._id, file.cloudinaryId)}
-                        className="bg-red-50 hover:bg-red-100 text-red-600 p-2 rounded-xl border border-red-100 transition-colors"
-                        title="Wipe file from cloud server"
+                        className="bg-red-50 hover:bg-red-100 text-red-600 p-2 rounded-xl border border-red-100 transition-colors cursor-pointer"
+                        title="Move to Trash (30-day retention)"
                       >
                         🗑️
                       </button>
 
                       <button
-                        onClick={() => handleDownloadFile(file.fileUrl, file.filename)}
-                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-4 rounded-xl transition-all shadow-sm"
+                        type="button"
+                        onClick={() => handleDownloadFile(file)}
+                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-4 rounded-xl transition-all shadow-sm cursor-pointer"
                       >
                         ⬇️ Download
                       </button>
@@ -386,6 +477,73 @@ export function Dashboard() {
           )}
         </div>
       </div>
+
+      {previewFile && (
+        <div
+          onClick={() => setPreviewFile(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden"
+          >
+            <div className="p-4 border-b border-gray-100 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-black text-gray-900 truncate">{previewFile.filename}</h3>
+                <p className="text-xs text-gray-400 font-semibold uppercase">
+                  {previewFile.filetype} • {((previewFile.size || 0) / 1024).toFixed(1)} KB
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadFile(previewFile)}
+                  className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl cursor-pointer"
+                >
+                  ⬇️ Download
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(null)}
+                  className="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold px-3 py-1.5 rounded-xl cursor-pointer"
+                >
+                  ✕ Close
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 bg-gray-50 overflow-auto flex items-center justify-center p-4 min-h-[300px]">
+              {IMAGE_TYPES.includes(previewFile.filetype?.toLowerCase()) ? (
+                <img
+                  src={resolvePreviewUrl(previewFile)}
+                  alt={previewFile.filename}
+                  className="max-h-[70vh] max-w-full object-contain rounded-xl shadow-sm"
+                />
+              ) : previewFile.filetype?.toLowerCase() === 'pdf' ? (
+                <iframe
+                  src={resolvePreviewUrl(previewFile)}
+                  title={previewFile.filename}
+                  className="w-full h-[70vh] rounded-xl border border-gray-200 bg-white"
+                />
+              ) : PREVIEW_TEXT_TYPES.includes(previewFile.filetype?.toLowerCase()) ? (
+                <pre className="w-full max-h-[70vh] overflow-auto bg-white border border-gray-200 rounded-xl p-4 text-xs font-mono text-gray-800 whitespace-pre-wrap">
+                  {previewTextContent || 'Loading preview...'}
+                </pre>
+              ) : (
+                <div className="text-center py-10">
+                  <p className="text-4xl mb-3">📁</p>
+                  <p className="text-sm font-bold text-gray-700">
+                    Inline preview is not supported for .{previewFile.filetype} files.
+                  </p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Click Download above to save and open this file locally.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

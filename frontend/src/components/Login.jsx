@@ -27,9 +27,8 @@ function Login() {
         loginUser(resobj.data.payload) 
         
         reset() 
-        
         setTimeout(() => {
-          navigate('/dashboard') 
+          navigate('/dashboard')
         }, 1500)
       }
     } catch (err) {

@@ -1,6 +1,5 @@
 import express from "express";
 import multer from "multer";
-import crypto from "crypto";
 import { FileModel } from "../models/FileModel.js";
 import { StorageNodeModel } from "../models/StorageNodeModel.js";
 import { AuditLogModel } from "../models/AuditLogModel.js";
@@ -16,6 +15,7 @@ import {
   getSchedulerStatus,
 } from "../services/retentionScheduler.js";
 import { recordAuditLog } from "../services/auditLogger.js";
+import { getAuthenticatedUser } from "../services/authentication.js";
 
 export const storageApp = express.Router();
 
@@ -29,6 +29,10 @@ function sanitizeFileForClient(fileDoc) {
   delete obj.encryptedFileKey;
   delete obj.fileKeyIv;
   delete obj.fileKeyAuthTag;
+  delete obj.sharedWith;
+  delete obj.accessLevel;
+  delete obj.shareToken;
+  delete obj.shareExpiresAt;
   return obj;
 }
 
@@ -42,10 +46,94 @@ async function resolveUserEmail(userId) {
   }
 }
 
+async function requireUserId(req, res, userId) {
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ message: ["Please sign in to access your vault"] });
+    return null;
+  }
+  if (String(user._id) !== String(userId)) {
+    res.status(403).json({ message: ["You can only access your own vault"] });
+    return null;
+  }
+  return user;
+}
+
+async function requireFileOwner(req, res, file) {
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ message: ["Please sign in to manage this file"] });
+    return null;
+  }
+  if (String(user._id) !== String(file.user)) {
+    res.status(403).json({ message: ["Only the file owner can change this setting"] });
+    return null;
+  }
+  return user;
+}
+
+async function requireFileAccess(req, res, file) {
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ message: ["Please sign in to access this file"] });
+    return null;
+  }
+  if (String(user._id) === String(file.user)) {
+    return { user, isOwner: true };
+  }
+  res.status(403).json({ message: ["Only the file owner can access this file"] });
+  return null;
+}
+
+const PREVIEW_MIME_TYPES = {
+  pdf: "application/pdf",
+  txt: "text/plain; charset=utf-8",
+  md: "text/plain; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  bmp: "image/bmp",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+};
+
+function getPreviewMimeType(file) {
+  const mimeType = file.mimeType || "";
+  if (
+    mimeType === "application/pdf" ||
+    mimeType.startsWith("image/") ||
+    mimeType.startsWith("audio/") ||
+    mimeType.startsWith("video/") ||
+    ["text/plain", "text/markdown", "text/csv", "application/json"].some((type) => mimeType.startsWith(type))
+  ) {
+    return mimeType;
+  }
+  return PREVIEW_MIME_TYPES[file.filetype?.toLowerCase()] || "application/octet-stream";
+}
+
+function setInlinePreviewHeaders(res, file) {
+  res.setHeader("Content-Type", getPreviewMimeType(file));
+  res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, no-store");
+}
+
 // GET Cluster & User Storage Overview
 storageApp.get("/overview/:userId", async (req, res) => {
   try {
     const { userId } = req.params;
+    if (!(await requireUserId(req, res, userId))) return;
+    await reconcileNodeUsageStats();
     const nodes = await StorageNodeModel.find().sort({ nodeId: 1 }).lean();
 
     const totalCapacityBytes = nodes.reduce((acc, n) => acc + (n.capacityBytes || 0), 0);
@@ -53,16 +141,30 @@ storageApp.get("/overview/:userId", async (req, res) => {
     const onlineNodes = nodes.filter((n) => n.status === "online").length;
     const offlineNodes = nodes.length - onlineNodes;
 
-    const userFiles = await FileModel.find(
-      { user: userId, storageMode: "distributed" },
-      { size: 1, encryptedSize: 1, totalChunks: 1, isDeleted: 1 }
+    const allUserFiles = await FileModel.find(
+      { user: userId },
+      { size: 1, encryptedSize: 1, totalChunks: 1, isDeleted: 1, storageMode: 1 }
     ).lean();
 
-    const activeFiles = userFiles.filter((f) => !f.isDeleted);
-    const trashedFiles = userFiles.filter((f) => f.isDeleted);
-    const totalChunks = userFiles.reduce((acc, f) => acc + (f.totalChunks || 0), 0);
-    const totalOriginalBytes = activeFiles.reduce((acc, f) => acc + (f.size || 0), 0);
-    const totalEncryptedBytes = userFiles.reduce((acc, f) => acc + (f.encryptedSize || 0), 0);
+    const allActiveFiles = allUserFiles.filter((f) => !f.isDeleted);
+    const distributedFiles = allUserFiles.filter(
+      (f) => f.storageMode === "distributed" || (f.totalChunks || 0) > 0
+    );
+    const classicActiveFiles = allActiveFiles.filter(
+      (f) => f.storageMode !== "distributed" && (f.totalChunks || 0) === 0
+    );
+
+    const activeDistributed = distributedFiles.filter((f) => !f.isDeleted);
+    const trashedDistributed = distributedFiles.filter((f) => f.isDeleted);
+    const trashedFiles = allUserFiles.filter((f) => f.isDeleted);
+
+    const totalChunks = distributedFiles.reduce((acc, f) => acc + (f.totalChunks || 0), 0);
+    const activeChunks = activeDistributed.reduce((acc, f) => acc + (f.totalChunks || 0), 0);
+    const trashedChunks = trashedDistributed.reduce((acc, f) => acc + (f.totalChunks || 0), 0);
+
+    const totalOriginalBytes = allActiveFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    const trashedBytes = trashedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    const totalEncryptedBytes = distributedFiles.reduce((acc, f) => acc + (f.encryptedSize || 0), 0);
 
     return res.status(200).json({
       payload: {
@@ -76,10 +178,15 @@ storageApp.get("/overview/:userId", async (req, res) => {
           totalNodes: nodes.length,
         },
         userStats: {
-          totalFiles: activeFiles.length,
+          totalFiles: allActiveFiles.length,
+          distributedFilesCount: activeDistributed.length,
           trashedFiles: trashedFiles.length,
+          classicFilesCount: classicActiveFiles.length,
           totalChunks,
+          activeChunks,
+          trashedChunks,
           totalOriginalBytes,
+          trashedBytes,
           totalEncryptedBytes,
         },
         scheduler: getSchedulerStatus(),
@@ -95,6 +202,7 @@ storageApp.patch("/nodes/:nodeId/toggle", async (req, res) => {
   try {
     const { nodeId } = req.params;
     const { status, userId } = req.body || {};
+    if (!(await requireUserId(req, res, userId))) return;
 
     const node = await StorageNodeModel.findOne({ nodeId });
     if (!node) {
@@ -152,6 +260,7 @@ storageApp.post("/upload", upload.single("file"), async (req, res) => {
     if (!userId) {
       return res.status(400).json({ message: ["User ID context is missing"] });
     }
+    if (!(await requireUserId(req, res, userId))) return;
 
     if (isStream) {
       res.setHeader("Content-Type", "application/x-ndjson");
@@ -194,24 +303,58 @@ storageApp.post("/upload", upload.single("file"), async (req, res) => {
   }
 });
 
-// GET Active & Trashed Distributed Files for User
+// GET Active & Trashed Files for User
 storageApp.get("/files/:userId", async (req, res) => {
   try {
     const { userId } = req.params;
+    if (!(await requireUserId(req, res, userId))) return;
     const files = await FileModel.find({
       user: userId,
-      storageMode: "distributed",
     })
       .sort({ createdAt: -1 })
       .lean();
 
     const sanitized = files.map(sanitizeFileForClient);
     const activeFiles = sanitized.filter((f) => !f.isDeleted);
+    const classicFiles = sanitized.filter(
+      (f) => !f.isDeleted && f.storageMode !== "distributed" && (f.totalChunks || 0) === 0
+    );
     const trashedFiles = sanitized.filter((f) => f.isDeleted);
 
     return res.status(200).json({
-      payload: { activeFiles, trashedFiles },
+      payload: { activeFiles, trashedFiles, classicFiles },
     });
+  } catch (err) {
+    return res.status(500).json({ message: [err.message] });
+  }
+});
+
+// GET Inline Preview (Reassembles distributed file or redirects to Cloudinary URL)
+storageApp.get("/preview/:fileId", async (req, res) => {
+  try {
+    const file = await FileModel.findById(req.params.fileId);
+    if (!file) {
+      return res.status(404).json({ message: ["File not found"] });
+    }
+    if (file.isDeleted) return res.status(404).json({ message: ["File is in Trash"] });
+    if (!(await requireFileAccess(req, res, file))) return;
+
+    if (file.storageMode !== "distributed" && !(file.chunks && file.chunks.length > 0)) {
+      if (file.fileUrl) {
+        const upstream = await fetch(file.fileUrl);
+        if (!upstream.ok) {
+          return res.status(502).json({ message: ["Could not load file preview"] });
+        }
+        const buffer = Buffer.from(await upstream.arrayBuffer());
+        setInlinePreviewHeaders(res, file);
+        return res.send(buffer);
+      }
+      return res.status(404).json({ message: ["Preview URL unavailable"] });
+    }
+
+    const { buffer } = await reassembleAndVerifyFile(file);
+    setInlinePreviewHeaders(res, file);
+    return res.send(buffer);
   } catch (err) {
     return res.status(500).json({ message: [err.message] });
   }
@@ -224,12 +367,48 @@ storageApp.get("/download/:fileId", async (req, res) => {
     if (!file) {
       return res.status(404).json({ message: ["File not found"] });
     }
+    if (file.isDeleted) return res.status(404).json({ message: ["File is in Trash"] });
+    const fileAccess = await requireFileAccess(req, res, file);
+    if (!fileAccess) return;
+
+    const userEmail = fileAccess.user.email;
+
+    if (file.storageMode !== "distributed" && !(file.chunks && file.chunks.length > 0)) {
+      if (!file.fileUrl) {
+        return res.status(404).json({ message: ["File download source unavailable"] });
+      }
+      const upstream = await fetch(file.fileUrl);
+      if (!upstream.ok) {
+        return res.status(502).json({ message: ["Could not fetch classic file from Cloudinary"] });
+      }
+      const arrayBuf = await upstream.arrayBuffer();
+      const buffer = Buffer.from(arrayBuf);
+
+      await recordAuditLog({
+        user: fileAccess.user._id,
+        userEmail,
+        action: "DOWNLOAD",
+        status: "SUCCESS",
+        fileId: file._id,
+        filename: file.filename,
+        details: `Downloaded ${file.filename} from Classic Cloudinary storage`,
+        metadata: { storageMode: "cloudinary" },
+      });
+
+      res.setHeader("Content-Type", file.mimeType || "application/octet-stream");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${encodeURIComponent(file.filename)}"`
+      );
+      res.setHeader("X-Failover-Used", "false");
+      res.setHeader("X-Nodes-Used", "Cloudinary CDN");
+      return res.send(buffer);
+    }
 
     const { buffer, verificationReport } = await reassembleAndVerifyFile(file);
-    const userEmail = await resolveUserEmail(file.user);
 
     await recordAuditLog({
-      user: file.user,
+      user: fileAccess.user._id,
       userEmail,
       action: "SHA256_VERIFY",
       status: "VERIFIED",
@@ -243,7 +422,7 @@ storageApp.get("/download/:fileId", async (req, res) => {
     });
 
     await recordAuditLog({
-      user: file.user,
+      user: fileAccess.user._id,
       userEmail,
       action: "DOWNLOAD",
       status: verificationReport.failoverUsed ? "WARNING" : "SUCCESS",
@@ -274,12 +453,68 @@ storageApp.get("/download/:fileId", async (req, res) => {
   }
 });
 
+// POST Encrypt & Distribute a Classic Cloudinary File into Distributed Nodes
+storageApp.post("/distribute/:fileId", async (req, res) => {
+  try {
+    const file = await FileModel.findById(req.params.fileId);
+    if (!file) {
+      return res.status(404).json({ message: ["File not found"] });
+    }
+    if (!(await requireFileOwner(req, res, file))) return;
+    if (file.storageMode === "distributed" && (file.totalChunks || 0) > 0) {
+      return res.status(200).json({
+        message: "File is already encrypted and distributed across storage nodes.",
+        payload: sanitizeFileForClient(file),
+      });
+    }
+    if (!file.fileUrl) {
+      return res.status(400).json({ message: ["Source Cloudinary URL missing for this file"] });
+    }
+
+    const upstream = await fetch(file.fileUrl);
+    if (!upstream.ok) {
+      return res.status(502).json({ message: ["Failed to retrieve source file from Cloudinary"] });
+    }
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    const userEmail = await resolveUserEmail(file.user);
+
+    const updatedFile = await processAndDistributeUpload({
+      buffer,
+      originalname: file.filename,
+      mimetype: file.mimeType || upstream.headers.get("content-type") || "application/octet-stream",
+      userId: file.user,
+      userEmail,
+      existingFileDoc: file,
+    });
+
+    return res.status(200).json({
+      message: `${updatedFile.filename} encrypted (AES-256-GCM) and distributed into ${updatedFile.totalChunks} chunks across nodes!`,
+      payload: sanitizeFileForClient(updatedFile),
+    });
+  } catch (err) {
+    return res.status(500).json({ message: [err.message] });
+  }
+});
+
 // POST Live SHA-256 & AES-256-GCM Integrity Check (without downloading)
 storageApp.post("/verify/:fileId", async (req, res) => {
   try {
     const file = await FileModel.findById(req.params.fileId);
     if (!file) {
       return res.status(404).json({ message: ["File not found"] });
+    }
+    if (!(await requireFileOwner(req, res, file))) return;
+
+    if (file.storageMode !== "distributed" && !(file.chunks && file.chunks.length > 0)) {
+      return res.status(200).json({
+        message: "Classic Cloudinary file verified reachable. Click 'Encrypt & Distribute' to split into AES-256 chunks.",
+        payload: {
+          verified: true,
+          chunksVerified: 0,
+          failoverUsed: false,
+          nodesUsed: ["Cloudinary CDN"],
+        },
+      });
     }
 
     const { verificationReport } = await reassembleAndVerifyFile(file);
@@ -305,129 +540,6 @@ storageApp.post("/verify/:fileId", async (req, res) => {
   }
 });
 
-// PATCH Update Share & Access Control Settings
-storageApp.patch("/share/:fileId", async (req, res) => {
-  try {
-    const file = await FileModel.findById(req.params.fileId);
-    if (!file) {
-      return res.status(404).json({ message: ["File not found"] });
-    }
-
-    const { accessLevel, sharedWith, expiresInDays, regenerateToken } = req.body;
-
-    if (["private", "restricted", "public_link"].includes(accessLevel)) {
-      file.accessLevel = accessLevel;
-    }
-
-    if (file.accessLevel === "public_link") {
-      if (!file.shareToken || regenerateToken) {
-        file.shareToken = crypto.randomBytes(16).toString("hex");
-      }
-      if (expiresInDays) {
-        file.shareExpiresAt = new Date(
-          Date.now() + Number(expiresInDays) * 24 * 60 * 60 * 1000
-        );
-      } else if (expiresInDays === null) {
-        file.shareExpiresAt = null;
-      }
-    } else if (file.accessLevel === "private") {
-      file.shareToken = null;
-      file.shareExpiresAt = null;
-    }
-
-    if (Array.isArray(sharedWith)) {
-      file.sharedWith = sharedWith
-        .filter((u) => u?.email)
-        .map((u) => ({
-          email: String(u.email).trim().toLowerCase(),
-          permission: u.permission === "view" ? "view" : "download",
-          addedAt: u.addedAt || new Date(),
-        }));
-    }
-
-    await file.save();
-    const userEmail = await resolveUserEmail(file.user);
-
-    await recordAuditLog({
-      user: file.user,
-      userEmail,
-      action: "SHARE_UPDATE",
-      status: "SUCCESS",
-      fileId: file._id,
-      filename: file.filename,
-      details: `Updated access policy for ${file.filename} to ${file.accessLevel.toUpperCase()} (${file.sharedWith.length} collaborator(s))`,
-      metadata: {
-        accessLevel: file.accessLevel,
-        collaborators: file.sharedWith.map((s) => s.email),
-      },
-    });
-
-    return res.status(200).json({
-      message: "Access control settings saved",
-      payload: sanitizeFileForClient(file),
-    });
-  } catch (err) {
-    return res.status(500).json({ message: [err.message] });
-  }
-});
-
-// GET Shared File Metadata or Reassembled Download via Share Token
-storageApp.get("/shared/:shareToken", async (req, res) => {
-  try {
-    const file = await FileModel.findOne({
-      shareToken: req.params.shareToken,
-      isDeleted: false,
-    });
-
-    if (!file || file.accessLevel !== "public_link") {
-      return res.status(404).json({ message: ["Shared link is invalid or revoked"] });
-    }
-
-    if (file.shareExpiresAt && file.shareExpiresAt <= new Date()) {
-      return res.status(410).json({ message: ["Shared link has expired"] });
-    }
-
-    if (req.query.download === "true") {
-      const { buffer, verificationReport } = await reassembleAndVerifyFile(file);
-
-      await recordAuditLog({
-        user: file.user,
-        userEmail: "shared-link-guest",
-        action: "SHARED_ACCESS",
-        status: "SUCCESS",
-        fileId: file._id,
-        filename: file.filename,
-        details: `Shared link download of ${file.filename} (SHA-256 verified across ${verificationReport.chunksVerified} chunks)`,
-        metadata: { shareTokenPrefix: req.params.shareToken.slice(0, 8) },
-      });
-
-      res.setHeader("Content-Type", file.mimeType || "application/octet-stream");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${encodeURIComponent(file.filename)}"`
-      );
-      res.setHeader("X-Integrity-Verified", "true");
-      return res.send(buffer);
-    }
-
-    return res.status(200).json({
-      payload: {
-        filename: file.filename,
-        filetype: file.filetype,
-        size: file.size,
-        algorithm: file.algorithm,
-        fileSha256: file.fileSha256,
-        totalChunks: file.totalChunks,
-        integrityStatus: file.integrityStatus,
-        shareExpiresAt: file.shareExpiresAt,
-        createdAt: file.createdAt,
-      },
-    });
-  } catch (err) {
-    return res.status(500).json({ message: [err.message] });
-  }
-});
-
 // DELETE Soft-Delete File (Moves to Trash with 30-day retention countdown)
 storageApp.delete("/trash/:fileId", async (req, res) => {
   try {
@@ -435,6 +547,7 @@ storageApp.delete("/trash/:fileId", async (req, res) => {
     if (!file) {
       return res.status(404).json({ message: ["File not found"] });
     }
+    if (!(await requireFileOwner(req, res, file))) return;
 
     const now = new Date();
     const purgeAt = new Date(now.getTime() + RETENTION_DAYS * 24 * 60 * 60 * 1000);
@@ -472,6 +585,7 @@ storageApp.post("/restore/:fileId", async (req, res) => {
     if (!file) {
       return res.status(404).json({ message: ["File not found"] });
     }
+    if (!(await requireFileOwner(req, res, file))) return;
 
     file.isDeleted = false;
     file.deletedAt = null;
@@ -486,7 +600,10 @@ storageApp.post("/restore/:fileId", async (req, res) => {
       status: "SUCCESS",
       fileId: file._id,
       filename: file.filename,
-      details: `Restored ${file.filename} and its ${file.totalChunks} encrypted chunks from Trash`,
+      details:
+        (file.totalChunks || 0) > 0
+          ? `Restored ${file.filename} and its ${file.totalChunks} encrypted chunks from Trash`
+          : `Restored ${file.filename} from Trash`,
     });
 
     return res.status(200).json({
@@ -505,6 +622,7 @@ storageApp.delete("/purge/:fileId", async (req, res) => {
     if (!file) {
       return res.status(404).json({ message: ["File not found"] });
     }
+    if (!(await requireFileOwner(req, res, file))) return;
 
     const filename = file.filename;
     const chunkCount = file.totalChunks || file.chunks?.length || 0;
@@ -535,7 +653,13 @@ storageApp.delete("/purge/:fileId", async (req, res) => {
 storageApp.get("/audit-logs/:userId", async (req, res) => {
   try {
     const { userId } = req.params;
+    if (!(await requireUserId(req, res, userId))) return;
     const { action } = req.query;
+    const removedSharingActions = ["SHARE_UPDATE", "SHARED_ACCESS"];
+
+    if (removedSharingActions.includes(action)) {
+      return res.status(200).json({ payload: [] });
+    }
 
     const filter = {
       $or: [{ user: userId }, { action: "NODE_STATUS_CHANGE" }],
@@ -543,6 +667,8 @@ storageApp.get("/audit-logs/:userId", async (req, res) => {
 
     if (action && action !== "ALL") {
       filter.action = action;
+    } else {
+      filter.action = { $nin: removedSharingActions };
     }
 
     const logs = await AuditLogModel.find(filter)

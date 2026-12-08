@@ -1,6 +1,8 @@
 import exp from 'express'
 import {connect} from 'mongoose'
 import { config } from 'dotenv'
+import path from 'path'
+import { fileURLToPath } from 'url'
 import cors from 'cors'
 import cookieParser from 'cookie-parser'
 
@@ -10,7 +12,9 @@ import { storageApp } from './APIs/storageAPI.js'
 import { initializeStorageCluster } from './services/distributedStorage.js'
 import { startRetentionScheduler } from './services/retentionScheduler.js'
 
-config()
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+config({ path: path.resolve(__dirname, '.env') })
 const app = exp()
 const allowedOrigins = [
     'https://cloudvault-tsfx.onrender.com',

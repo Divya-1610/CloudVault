@@ -23,7 +23,6 @@ frontend/src/
 │   ├── distributed/
 │   │   ├── FileExplorerTable.jsx
 │   │   ├── SecurityAuditLog.jsx
-│   │   ├── ShareAccessModal.jsx
 │   │   ├── StorageOverviewCards.jsx
 │   │   ├── TrashRetentionMonitor.jsx
 │   │   ├── UploadPipelineZone.jsx
@@ -36,7 +35,6 @@ frontend/src/
 │   ├── Profile.jsx
 │   ├── Register.jsx
 │   ├── RootLayout.jsx
-│   └── SharedFileView.jsx
 └── App.jsx
 ```
 

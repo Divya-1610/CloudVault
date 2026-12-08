@@ -11,8 +11,6 @@ const ACTION_BADGES = {
   RESTORE: { label: 'RESTORE', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   PERMANENT_PURGE: { label: 'PURGED', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
   AUTO_PURGE: { label: 'AUTO PURGE', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
-  SHARE_UPDATE: { label: 'ACL SHARE', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
-  SHARED_ACCESS: { label: 'SHARED DL', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
   NODE_STATUS_CHANGE: { label: 'NODE', cls: 'bg-orange-50 text-orange-700 border-orange-200' },
 };
 
@@ -41,11 +39,9 @@ export default function SecurityAuditLog({ logs, onRefresh }) {
     <div className="bg-white rounded-2xl border border-gray-200/80 shadow-sm overflow-hidden flex flex-col">
       <div className="p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-black text-gray-900">
-            Security & Activity Audit Log
-          </h2>
+          <h2 className="text-lg font-black text-gray-900">Activity log</h2>
           <p className="text-xs text-gray-400 font-medium">
-            Immutable feed of uploads, reassemblies, SHA-256 checks & JWT sessions
+            Recent uploads, downloads, checks, and trash changes
           </p>
         </div>
 

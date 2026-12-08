@@ -25,15 +25,6 @@ const chunkSchema = new Schema(
   { _id: false }
 );
 
-const sharedUserSchema = new Schema(
-  {
-    email: { type: String, required: true, lowercase: true, trim: true },
-    permission: { type: String, enum: ["view", "download"], default: "download" },
-    addedAt: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
 const fileschema = new Schema(
   {
     filename: {
@@ -119,24 +110,6 @@ const fileschema = new Schema(
     },
     chunks: {
       type: [chunkSchema],
-      default: [],
-    },
-    accessLevel: {
-      type: String,
-      enum: ["private", "restricted", "public_link"],
-      default: "private",
-    },
-    shareToken: {
-      type: String,
-      default: null,
-      index: { sparse: true },
-    },
-    shareExpiresAt: {
-      type: Date,
-      default: null,
-    },
-    sharedWith: {
-      type: [sharedUserSchema],
       default: [],
     },
     isDeleted: {

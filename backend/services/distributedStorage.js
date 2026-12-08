@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import { StorageNodeModel } from "../models/StorageNodeModel.js";
 import { FileModel } from "../models/FileModel.js";
 import { recordAuditLog } from "./auditLogger.js";
+import cloudinary from "../config/cloudinary.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -171,6 +172,7 @@ export async function processAndDistributeUpload({
   userId,
   userEmail = "user",
   onProgress = () => {},
+  existingFileDoc = null,
 }) {
   const onlineNodes = await StorageNodeModel.find({ status: "online" }).sort({
     nodeId: 1,
@@ -345,10 +347,12 @@ export async function processAndDistributeUpload({
   }
 
   const ext = path.extname(originalname).replace(".", "").toLowerCase() || "bin";
-  const newFile = await FileModel.create({
+  const distributedFields = {
     filename: originalname,
     filetype: ext,
     mimeType: mimetype || "application/octet-stream",
+    fileUrl: null,
+    cloudinaryId: null,
     size: totalSize,
     encryptedSize: totalEncryptedBytes,
     user: userId,
@@ -364,7 +368,20 @@ export async function processAndDistributeUpload({
     totalChunks: chunkDocs.length,
     replicationFactor,
     chunks: chunkDocs,
-  });
+  };
+
+  let newFile;
+  const previousCloudinaryId = existingFileDoc?.cloudinaryId;
+  if (existingFileDoc) {
+    Object.assign(existingFileDoc, distributedFields);
+    newFile = await existingFileDoc.save();
+  } else {
+    newFile = await FileModel.create(distributedFields);
+  }
+
+  if (previousCloudinaryId) {
+    await cloudinary.uploader.destroy(previousCloudinaryId).catch(() => {});
+  }
 
   await reconcileNodeUsageStats();
 
@@ -542,13 +559,17 @@ export async function reassembleAndVerifyFile(fileDoc) {
  * and removes the MongoDB file record.
  */
 export async function purgeFileChunksAndRecord(fileDoc) {
-  if (fileDoc.storageMode === "distributed") {
+  if (fileDoc.storageMode === "distributed" || (fileDoc.chunks && fileDoc.chunks.length > 0)) {
     for (const chunk of fileDoc.chunks || []) {
       for (const replica of chunk.replicas || []) {
         const chunkPath = getChunkFilePath(replica.nodeId, chunk.chunkId);
         await fs.unlink(chunkPath).catch(() => {});
       }
     }
+  }
+
+  if (fileDoc.cloudinaryId) {
+    await cloudinary.uploader.destroy(fileDoc.cloudinaryId).catch(() => {});
   }
 
   await FileModel.findByIdAndDelete(fileDoc._id);

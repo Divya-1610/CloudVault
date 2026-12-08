@@ -9,7 +9,6 @@ import UploadPipelineZone from './distributed/UploadPipelineZone.jsx';
 import FileExplorerTable from './distributed/FileExplorerTable.jsx';
 import TrashRetentionMonitor from './distributed/TrashRetentionMonitor.jsx';
 import SecurityAuditLog from './distributed/SecurityAuditLog.jsx';
-import ShareAccessModal from './distributed/ShareAccessModal.jsx';
 
 const INITIAL_PIPELINE = {
   chunking: { status: 'idle', progress: 0, detail: 'Splitting file into shards' },
@@ -42,8 +41,8 @@ export default function DistributedDashboard() {
   const [togglingNodeId, setTogglingNodeId] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
   const [verifyingId, setVerifyingId] = useState(null);
+  const [distributingId, setDistributingId] = useState(null);
   const [trashBusyId, setTrashBusyId] = useState(null);
-  const [shareModalFile, setShareModalFile] = useState(null);
 
   const [banner, setBanner] = useState(null); // { type: 'success' | 'error' | 'info', text }
 
@@ -51,7 +50,7 @@ export default function DistributedDashboard() {
     setBanner({ type, text });
   };
 
-  const fetchAllData = useCallback(async () => {
+  const fetchAllData = useCallback(async ({ quiet = false } = {}) => {
     if (!userId) return;
 
     try {
@@ -67,39 +66,21 @@ export default function DistributedDashboard() {
       setAuditLogs(logsRes.data.payload || []);
     } catch (err) {
       console.error(err);
-      showBanner('error', 'Failed to sync distributed storage cluster.');
+      if (!quiet) showBanner('error', 'Failed to sync distributed storage cluster.');
     } finally {
       setLoading(false);
     }
   }, [userId]);
 
   useEffect(() => {
-    if (!userId) return;
-    let active = true;
-    Promise.all([
-      axios.get(API_URLS.STORAGE_OVERVIEW(userId), { withCredentials: true }),
-      axios.get(API_URLS.STORAGE_FILES(userId), { withCredentials: true }),
-      axios.get(API_URLS.STORAGE_AUDIT_LOGS(userId), { withCredentials: true }),
-    ])
-      .then(([overviewRes, filesRes, logsRes]) => {
-        if (!active) return;
-        setOverview(overviewRes.data.payload);
-        setActiveFiles(filesRes.data.payload?.activeFiles || []);
-        setTrashedFiles(filesRes.data.payload?.trashedFiles || []);
-        setAuditLogs(logsRes.data.payload || []);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.error(err);
-        showBanner('error', 'Failed to sync distributed storage cluster.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [userId]);
+    fetchAllData();
+  }, [fetchAllData]);
+
+  useEffect(() => {
+    if (!userId) return undefined;
+    const intervalId = window.setInterval(() => fetchAllData({ quiet: true }), 15000);
+    return () => window.clearInterval(intervalId);
+  }, [fetchAllData, userId]);
 
   const handleLogout = async () => {
     try {
@@ -281,9 +262,11 @@ export default function DistributedDashboard() {
       const report = res.data.payload;
       showBanner(
         'success',
-        `SHA-256 Verified: ${report.chunksVerified} chunks checked on ${report.nodesUsed.join(', ')}${
-          report.failoverUsed ? ' (replica failover active)' : ''
-        }`
+        report.chunksVerified > 0
+          ? `SHA-256 Verified: ${report.chunksVerified} chunks checked on ${report.nodesUsed.join(', ')}${
+              report.failoverUsed ? ' (replica failover active)' : ''
+            }`
+          : res.data.message || 'File verified.'
       );
       await fetchAllData();
     } catch (err) {
@@ -296,19 +279,24 @@ export default function DistributedDashboard() {
     }
   };
 
-  const handleSaveShare = async (fileId, sharePayload) => {
+  const handleDistributeClassic = async (file) => {
     try {
-      const res = await axios.patch(API_URLS.STORAGE_SHARE(fileId), sharePayload, {
-        withCredentials: true,
-      });
-      setShareModalFile(res.data.payload);
-      showBanner('success', res.data.message || 'Share settings updated.');
+      setDistributingId(file._id);
+      setBanner(null);
+      const res = await axios.post(
+        API_URLS.STORAGE_DISTRIBUTE(file._id),
+        {},
+        { withCredentials: true }
+      );
+      showBanner('success', res.data.message || 'File encrypted and distributed to nodes!');
       await fetchAllData();
     } catch (err) {
       showBanner(
         'error',
-        err.response?.data?.message?.[0] || 'Could not update share settings.'
+        err.response?.data?.message?.[0] || 'Failed to encrypt and distribute file.'
       );
+    } finally {
+      setDistributingId(null);
     }
   };
 
@@ -407,11 +395,11 @@ export default function DistributedDashboard() {
                   Digi<span className="text-blue-600">Vault</span>
                 </h1>
                 <span className="hidden sm:inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100">
-                  Distributed Cluster
+                  Distributed Vault
                 </span>
               </div>
               <p className="hidden sm:block text-[11px] font-semibold text-gray-400">
-                AES-256-GCM • SHA-256 Verified • Multi-Node Replication
+                Files, storage, and activity
               </p>
             </div>
           </div>
@@ -484,14 +472,12 @@ export default function DistributedDashboard() {
           </div>
         ) : (
           <>
-            {/* 1. Storage & Node Health Overview */}
             <StorageOverviewCards
               overview={overview}
               togglingNodeId={togglingNodeId}
               onToggleNode={handleToggleNode}
             />
 
-            {/* 2. Drag-and-Drop Upload Zone with Live Pipeline Tracker */}
             <UploadPipelineZone
               isUploading={isUploading}
               activeFileName={activeUploadName}
@@ -500,19 +486,19 @@ export default function DistributedDashboard() {
               onUploadFiles={handleUploadFiles}
             />
 
-            {/* 3. File Explorer & Chunk Inspector Table */}
             <FileExplorerTable
               files={activeFiles}
               nodes={overview?.nodes || []}
               downloadingId={downloadingId}
               verifyingId={verifyingId}
+              distributingId={distributingId}
               onDownload={handleDownload}
               onVerify={handleVerifyIntegrity}
-              onOpenShare={(file) => setShareModalFile(file)}
+              onDistribute={handleDistributeClassic}
               onSoftDelete={handleSoftDelete}
+              onRefresh={() => fetchAllData()}
             />
 
-            {/* 4 & 5. Trash & Retention Monitor + Security & Activity Audit Log */}
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
               <TrashRetentionMonitor
                 trashedFiles={trashedFiles}
@@ -531,13 +517,6 @@ export default function DistributedDashboard() {
         )}
       </main>
 
-      {shareModalFile && (
-        <ShareAccessModal
-          file={shareModalFile}
-          onClose={() => setShareModalFile(null)}
-          onSaveShare={handleSaveShare}
-        />
-      )}
     </div>
   );
 }

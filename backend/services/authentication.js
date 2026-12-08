@@ -90,3 +90,20 @@ export const logoutUserSession = async (req, res) => {
   })
   return res.status(200).json({ message: "Logged out successfully!" })
 }
+
+export const getAuthenticatedUser = async (req) => {
+  const token = req.cookies?.token
+  if (!token) return null
+
+  try {
+    const secretKey = process.env.JWT_SECRET || 'fallback_super_secret_key'
+    const decoded = jwt.verify(token, secretKey)
+    if (!decoded.id) return null
+    return await UserModel.findOne(
+      { _id: decoded.id, isActive: true },
+      { email: 1, isActive: 1 }
+    ).lean()
+  } catch {
+    return null
+  }
+}

@@ -15,16 +15,20 @@ export default function TrashRetentionMonitor({
     return () => clearInterval(id);
   }, []);
 
+  const totalTrashedBytes = (trashedFiles || []).reduce((acc, f) => acc + (f.size || 0), 0);
+  const totalTrashedChunks = (trashedFiles || []).reduce(
+    (acc, f) => acc + (f.totalChunks || f.chunks?.length || 0),
+    0
+  );
+
   return (
     <div className="bg-white rounded-2xl border border-gray-200/80 shadow-sm overflow-hidden flex flex-col">
       <div className="p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-black text-gray-900">
-              Trash & Retention Monitor
-            </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-black text-gray-900">Trash monitor</h2>
             <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-              {trashedFiles.length} Queued
+              {trashedFiles.length} Queued • {totalTrashedChunks} Chunks • {formatBytes(totalTrashedBytes)}
             </span>
           </div>
           <p className="text-xs text-gray-400 font-medium">
@@ -69,7 +73,8 @@ export default function TrashRetentionMonitor({
                         {file.filename}
                       </p>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-gray-100 text-gray-600">
-                        {formatBytes(file.size)} • {chunkCount} chunks
+                        {formatBytes(file.size)} •{' '}
+                        {chunkCount > 0 ? `${chunkCount} chunks` : 'Cloudinary'}
                       </span>
                     </div>
                     <p className="text-[11px] text-gray-400 mt-0.5">
