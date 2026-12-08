@@ -409,7 +409,7 @@ export function Dashboard() {
               <h3 className="text-xl font-bold text-gray-700">This folder is empty</h3>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch">
               {filteredFiles.map((file) => {
                 const ext = file.filetype?.toLowerCase()
                 const isImage = IMAGE_TYPES.includes(ext)
@@ -425,17 +425,17 @@ export function Dashboard() {
                     key={file._id}
                     className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden flex flex-col"
                   >
-                    <div className="p-4 flex items-start justify-between gap-3">
+                    <div className="p-4 min-h-[96px]">
                       <div className="min-w-0">
-                        <h3 className="font-black text-gray-800 truncate">
+                        <h3 className="font-black text-gray-800 truncate" title={file.filename}>
                           {file.filename}
                         </h3>
-                        <p className="text-xs font-semibold text-gray-400 uppercase">
+                        <p className="text-xs font-semibold text-gray-400 uppercase truncate">
                           {file.filetype || 'Unknown'} •{' '}
                           {file.storageMode === 'cloudinary' ? 'Cloudinary' : 'Distributed'}
                         </p>
                         {isSharedWithMe && (
-                          <p className="mt-1 text-[11px] font-semibold text-blue-700">
+                          <p className="mt-1 text-[11px] font-semibold text-blue-700 truncate" title={`Shared by ${file.sharedBy || 'a registered user'} · ${canDownload ? 'Download allowed' : 'Preview only'}`}>
                             Shared by {file.sharedBy || 'a registered user'} · {canDownload ? 'Download allowed' : 'Preview only'}
                           </p>
                         )}
@@ -477,51 +477,53 @@ export function Dashboard() {
                       )}
                     </div>
 
-                    <div className="p-4 flex items-center gap-2">
-                      <span className="text-xs font-bold text-gray-400 mr-auto">
+                    <div className="mt-auto p-4 pt-3 border-t border-gray-100">
+                      <span className="block text-xs font-bold text-gray-400 mb-3">
                         {((file.size || 0) / 1024).toFixed(1)} KB
                       </span>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenPreview(file)}
-                        className="bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs py-2 px-2.5 rounded-xl transition-colors cursor-pointer"
-                        title="Preview file"
-                      >
-                        👁️
-                      </button>
-
-                      {!isSharedWithMe && (
+                      <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
-                          onClick={() => setShareModalFile(file)}
-                          className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs py-2 px-3 rounded-xl transition-colors cursor-pointer"
-                          title="Share with registered users"
+                          onClick={() => handleOpenPreview(file)}
+                          className={`inline-flex min-w-0 min-h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-gray-100 px-2 py-2 text-xs font-bold text-gray-700 transition-colors hover:bg-gray-200 cursor-pointer ${isSharedWithMe && !canDownload ? 'col-span-2' : ''}`}
+                          title="Preview file"
+                          aria-label={`Preview ${file.filename}`}
                         >
-                          Share
+                          <span aria-hidden="true">👁️</span><span>Preview</span>
                         </button>
-                      )}
-
-                      {!isSharedWithMe && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFile(file._id, file.cloudinaryId)}
-                          className="bg-red-50 hover:bg-red-100 text-red-600 p-2 rounded-xl border border-red-100 transition-colors cursor-pointer"
-                          title="Move to Trash (30-day retention)"
-                        >
-                          🗑️
-                        </button>
-                      )}
-
-                      {canDownload && (
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadFile(file)}
-                          className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2 px-4 rounded-xl transition-all shadow-sm cursor-pointer"
-                        >
-                          ⬇️ Download
-                        </button>
-                      )}
+                        {!isSharedWithMe && (
+                          <button
+                            type="button"
+                            onClick={() => setShareModalFile(file)}
+                            className="inline-flex min-w-0 min-h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-50 px-2 py-2 text-xs font-bold text-indigo-700 transition-colors hover:bg-indigo-100 cursor-pointer"
+                            title="Share with registered users"
+                            aria-label={`Share ${file.filename}`}
+                          >
+                            <span aria-hidden="true">↗</span><span>Share</span>
+                          </button>
+                        )}
+                        {!isSharedWithMe && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFile(file._id, file.cloudinaryId)}
+                            className="inline-flex min-w-0 min-h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-red-100 bg-red-50 px-2 py-2 text-xs font-bold text-red-600 transition-colors hover:bg-red-100 cursor-pointer"
+                            title="Move to Trash (30-day retention)"
+                            aria-label={`Move ${file.filename} to Trash`}
+                          >
+                            <span aria-hidden="true">🗑️</span><span>Trash</span>
+                          </button>
+                        )}
+                        {canDownload && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadFile(file)}
+                            className="inline-flex min-w-0 min-h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-600 px-2 py-2 text-xs font-bold text-white shadow-sm transition-all hover:bg-blue-700 cursor-pointer"
+                            aria-label={`Download ${file.filename}`}
+                          >
+                            <span aria-hidden="true">⬇️</span><span>Download</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )
