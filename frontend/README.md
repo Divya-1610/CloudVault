@@ -1,6 +1,6 @@
-# DigiVault Frontend
+# CloudVault Frontend
 
-React + Vite + Tailwind CSS v4 frontend for DigiVault's distributed encrypted cloud storage.
+React + Vite + Tailwind CSS v4 frontend for CloudVault's distributed encrypted cloud storage.
 
 ## Tech Stack
 - React 19 & Vite

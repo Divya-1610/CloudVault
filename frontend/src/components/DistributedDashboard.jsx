@@ -392,10 +392,10 @@ export default function DistributedDashboard() {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl shadow-lg border border-gray-200 p-8 max-w-md w-full text-center">
-          <img src={logo} alt="DigiVault" className="w-12 h-12 rounded-xl mx-auto mb-4" />
+          <img src={logo} alt="CloudVault" className="w-12 h-12 rounded-xl mx-auto mb-4" />
           <h1 className="text-2xl font-black text-gray-900">Session Required</h1>
           <p className="text-sm text-gray-500 mt-2 mb-6">
-            Sign in with your DigiVault account to access your distributed AES-256 storage cluster.
+            Sign in with your CloudVault account to access your distributed AES-256 storage cluster.
           </p>
           <button
             type="button"
@@ -419,7 +419,7 @@ export default function DistributedDashboard() {
             <div className="leading-tight">
               <div className="flex items-center gap-2">
                 <h1 className="font-black text-lg tracking-tight text-gray-900 uppercase">
-                  Digi<span className="text-blue-600">Vault</span>
+                  Cloud<span className="text-blue-600">Vault</span>
                 </h1>
                 <span className="hidden sm:inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100">
                   Distributed Vault

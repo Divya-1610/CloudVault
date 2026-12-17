@@ -1,8 +1,8 @@
-# DigiVault — Distributed & Encrypted Cloud File Storage
+# CloudVault — Distributed & Encrypted Cloud File Storage
 
 Deployment Link : https://cloudvault-tsfx.onrender.com
 
-A full-stack distributed file storage application built with **Node.js, Express, MongoDB, React, Vite, Tailwind CSS, and Zustand**. Files uploaded to DigiVault are split into fragments, encrypted with per-file **AES-256-GCM** keys, verified with **SHA-256** checksums, and replicated across fault-tolerant storage nodes.
+A full-stack distributed file storage application built with **Node.js, Express, MongoDB, React, Vite, Tailwind CSS, and Zustand**. Files uploaded to CloudVault are split into fragments, encrypted with per-file **AES-256-GCM** keys, verified with **SHA-256** checksums, and replicated across fault-tolerant storage nodes.
 
 ---
 
